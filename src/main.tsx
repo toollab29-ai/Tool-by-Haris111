@@ -91,6 +91,7 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
 
 const rootEl = document.getElementById('root');
 if (rootEl) {
+  (window as unknown as { __STUDIO_MOUNTED__?: boolean }).__STUDIO_MOUNTED__ = true;
   createRoot(rootEl).render(
     <StrictMode>
       <ErrorBoundary>
@@ -99,5 +100,6 @@ if (rootEl) {
     </StrictMode>,
   );
 }
+
 
 
