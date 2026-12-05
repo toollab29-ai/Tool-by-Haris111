@@ -90,52 +90,64 @@
             '</div>';
         }
 
-        function bootFromDist() {
+        function bootFromBuiltBundle() {
           if (bootingDist || window.__STUDIO_MOUNTED__) return;
           bootingDist = true;
-          var distBase = new URL('./dist/', window.location.href).href;
-          var distIndex = new URL('./dist/index.html', window.location.href).href;
 
-          window
-            .fetch(distIndex, { cache: 'no-store' })
-            .then(function (resp) {
-              if (!resp.ok) throw new Error('HTTP ' + resp.status + ' loading dist/index.html');
-              return resp.text();
-            })
-            .then(function (html) {
-              var doc = new DOMParser().parseFromString(html, 'text/html');
-              var links = doc.querySelectorAll('link[rel="stylesheet"][href]');
-              for (var i = 0; i < links.length; i++) {
-                var href = links[i].getAttribute('href');
-                if (!href) continue;
-                var linkEl = document.createElement('link');
-                linkEl.rel = 'stylesheet';
-                linkEl.crossOrigin = 'anonymous';
-                linkEl.href = new URL(href, distBase).href;
-                document.head.appendChild(linkEl);
-              }
+          var candidates = ['./docs/', './dist/'];
 
-              var scripts = doc.querySelectorAll('script[type="module"][src]');
-              if (!scripts.length) {
-                throw new Error('No built entry script found in dist/index.html');
-              }
-              for (var j = 0; j < scripts.length; j++) {
-                var src = scripts[j].getAttribute('src');
-                if (!src) continue;
-                var scriptEl = document.createElement('script');
-                scriptEl.type = 'module';
-                scriptEl.crossOrigin = 'anonymous';
-                scriptEl.src = new URL(src, distBase).href;
-                scriptEl.onerror = function (ev) {
-                  var failedSrc = (ev && ev.target && ev.target.src) || '';
-                  showBootNotice('Could not load compiled module: ' + failedSrc);
-                };
-                document.body.appendChild(scriptEl);
-              }
-            })
-            .catch(function (err) {
-              showBootNotice(err && err.message ? err.message : 'Failed to boot built app from ./dist/');
-            });
+          function tryCandidate(idx) {
+            if (idx >= candidates.length) {
+              showBootNotice('Could not load compiled app bundle from ./docs/ or ./dist/.');
+              return;
+            }
+            var folder = candidates[idx];
+            var baseUrl = new URL(folder, window.location.href).href;
+            var indexUrl = new URL(folder + 'index.html', window.location.href).href;
+
+            window
+              .fetch(indexUrl, { cache: 'no-store' })
+              .then(function (resp) {
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                return resp.text();
+              })
+              .then(function (html) {
+                var doc = new DOMParser().parseFromString(html, 'text/html');
+                var links = doc.querySelectorAll('link[rel="stylesheet"][href]');
+                for (var i = 0; i < links.length; i++) {
+                  var href = links[i].getAttribute('href');
+                  if (!href) continue;
+                  var linkEl = document.createElement('link');
+                  linkEl.rel = 'stylesheet';
+                  linkEl.crossOrigin = 'anonymous';
+                  linkEl.href = new URL(href, baseUrl).href;
+                  document.head.appendChild(linkEl);
+                }
+
+                var scripts = doc.querySelectorAll('script[type="module"][src]');
+                if (!scripts.length) {
+                  throw new Error('No module script in ' + folder + 'index.html');
+                }
+                for (var j = 0; j < scripts.length; j++) {
+                  var src = scripts[j].getAttribute('src');
+                  if (!src) continue;
+                  var scriptEl = document.createElement('script');
+                  scriptEl.type = 'module';
+                  scriptEl.crossOrigin = 'anonymous';
+                  scriptEl.src = new URL(src, baseUrl).href;
+                  scriptEl.onerror = function (ev) {
+                    var failedSrc = (ev && ev.target && ev.target.src) || '';
+                    showBootNotice('Could not load compiled module: ' + failedSrc);
+                  };
+                  document.body.appendChild(scriptEl);
+                }
+              })
+              .catch(function () {
+                tryCandidate(idx + 1);
+              });
+          }
+
+          tryCandidate(0);
         }
 
         window.addEventListener(
@@ -145,7 +157,7 @@
             if (target && target.tagName === 'SCRIPT') {
               var src = target.getAttribute('src') || '';
               if (src.indexOf('/src/main.tsx') !== -1) {
-                bootFromDist();
+                bootFromBuiltBundle();
                 return;
               }
               showBootNotice('Could not load ' + src);
@@ -160,7 +172,7 @@
           if (!window.__STUDIO_MOUNTED__) {
             var hasRawSrc = !!document.querySelector('script[src*="/src/main.tsx"]');
             if (hasRawSrc && !bootingDist) {
-              bootFromDist();
+              bootFromBuiltBundle();
             }
           }
         }, 1200);
