@@ -40,7 +40,7 @@
       })();
     </script>
     <style>html,body{color:#f5f5f5;background-color:#0a0a0a;margin:0}</style>
-    <script type="module" crossorigin src="./assets/index-BQh_Dc9u.js"></script>
+    <script type="module" crossorigin src="./assets/index-DjSiXG73.js"></script>
     <link rel="stylesheet" crossorigin href="./assets/index-BSS7dJOk.css">
   </head>
   <body>
@@ -50,6 +50,123 @@
         Please enable JavaScript to run 24 SKY ALERT Studio.
       </div>
     </noscript>
+    <script>
+      (function () {
+        var shown = false;
+        var bootingDist = false;
+
+        function escapeHtml(str) {
+          return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+        }
+
+        function showBootNotice(reason) {
+          if (shown || window.__STUDIO_MOUNTED__) return;
+          var root = document.getElementById('root');
+          if (!root || root.childElementCount > 0) return;
+          shown = true;
+
+          var safeReason = reason ? escapeHtml(reason) : '';
+          root.innerHTML =
+            '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;font-family:Inter,system-ui,-apple-system,sans-serif;">' +
+              '<div style="max-width:520px;width:100%;background:#171717;border:1px solid #262626;border-radius:14px;padding:24px;box-shadow:0 20px 50px rgba(0,0,0,0.5);">' +
+                '<div style="display:inline-block;padding:4px 10px;border-radius:999px;background:rgba(225,29,72,0.15);border:1px solid rgba(225,29,72,0.4);color:#fda4af;font-size:11px;font-weight:700;letter-spacing:0.04em;text-transform:uppercase;">24 SKY ALERT Studio</div>' +
+                '<h1 style="margin:12px 0 8px;font-size:18px;line-height:1.35;color:#ffffff;font-weight:700;">App failed to start</h1>' +
+                '<p style="margin:12px 0 0;color:#d4d4d4;font-size:13px;line-height:1.5;">' +
+                  (safeReason || 'A required script failed to load. Check the browser console for details and refresh the page.') +
+                '</p>' +
+                '<div style="margin-top:18px;display:flex;gap:10px;">' +
+                  '<button onclick="location.reload()" style="background:#e11d48;color:#fff;border:none;border-radius:8px;padding:9px 14px;font-size:12px;font-weight:600;cursor:pointer;">Reload Page</button>' +
+                '</div>' +
+              '</div>' +
+            '</div>';
+        }
+
+        function bootFromDist() {
+          if (bootingDist || window.__STUDIO_MOUNTED__) return;
+          bootingDist = true;
+          var distBase = new URL('./dist/', window.location.href).href;
+          var distIndex = new URL('./dist/index.html', window.location.href).href;
+
+          window
+            .fetch(distIndex, { cache: 'no-store' })
+            .then(function (resp) {
+              if (!resp.ok) throw new Error('HTTP ' + resp.status + ' loading dist/index.html');
+              return resp.text();
+            })
+            .then(function (html) {
+              var doc = new DOMParser().parseFromString(html, 'text/html');
+              var links = doc.querySelectorAll('link[rel="stylesheet"][href]');
+              for (var i = 0; i < links.length; i++) {
+                var href = links[i].getAttribute('href');
+                if (!href) continue;
+                var linkEl = document.createElement('link');
+                linkEl.rel = 'stylesheet';
+                linkEl.crossOrigin = 'anonymous';
+                linkEl.href = new URL(href, distBase).href;
+                document.head.appendChild(linkEl);
+              }
+
+              var scripts = doc.querySelectorAll('script[type="module"][src]');
+              if (!scripts.length) {
+                throw new Error('No built entry script found in dist/index.html');
+              }
+              for (var j = 0; j < scripts.length; j++) {
+                var src = scripts[j].getAttribute('src');
+                if (!src) continue;
+                var scriptEl = document.createElement('script');
+                scriptEl.type = 'module';
+                scriptEl.crossOrigin = 'anonymous';
+                scriptEl.src = new URL(src, distBase).href;
+                scriptEl.onerror = function (ev) {
+                  var failedSrc = (ev && ev.target && ev.target.src) || '';
+                  showBootNotice('Could not load compiled module: ' + failedSrc);
+                };
+                document.body.appendChild(scriptEl);
+              }
+            })
+            .catch(function (err) {
+              showBootNotice(err && err.message ? err.message : 'Failed to boot built app from ./dist/');
+            });
+        }
+
+        window.addEventListener(
+          'error',
+          function (e) {
+            var target = e && e.target;
+            if (target && target.tagName === 'SCRIPT') {
+              var src = target.getAttribute('src') || '';
+              if (src.indexOf('/src/main.tsx') !== -1) {
+                bootFromDist();
+                return;
+              }
+              showBootNotice('Could not load ' + src);
+            } else if (e && e.message && !window.__STUDIO_MOUNTED__ && !bootingDist) {
+              showBootNotice(e.message);
+            }
+          },
+          true
+        );
+
+        setTimeout(function () {
+          if (!window.__STUDIO_MOUNTED__) {
+            var hasRawSrc = !!document.querySelector('script[src*="/src/main.tsx"]');
+            if (hasRawSrc && !bootingDist) {
+              bootFromDist();
+            }
+          }
+        }, 1200);
+
+        setTimeout(function () {
+          if (!window.__STUDIO_MOUNTED__) {
+            showBootNotice('Timed out loading application scripts.');
+          }
+        }, 10000);
+      })();
+    </script>
   </body>
 </html>
 
