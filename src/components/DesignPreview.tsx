@@ -956,7 +956,9 @@ export const DesignPreview: React.FC<DesignPreviewProps> = ({
       } else {
         v.pause();
         if (Number.isFinite(v.duration) && v.duration > 0 && !v.seeking) {
-          const target = Math.max(0, Math.min(v.duration - 0.02, playheadTime % v.duration));
+          const safeWrapDur = Math.max(0.1, v.duration - 0.08);
+          const wrapped = v.duration > 0.12 ? playheadTime % safeWrapDur : 0;
+          const target = Math.max(0, Math.min(safeWrapDur, wrapped));
           if (Math.abs(v.currentTime - target) > 0.04) {
             try {
               v.currentTime = target;

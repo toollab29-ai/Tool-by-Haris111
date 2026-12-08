@@ -214,6 +214,73 @@ function isRenderableReady(el: RenderableMedia | null | undefined): el is Render
   return el.complete && el.naturalWidth > 0;
 }
 
+interface CachedVideoFrameEntry {
+  canvas: RenderCanvasTarget;
+  ctx: RenderContext2D;
+  width: number;
+  height: number;
+  lastSrc: string;
+  lastDrawnTime: number;
+}
+
+const lastValidVideoFrameMap = new WeakMap<HTMLVideoElement, CachedVideoFrameEntry>();
+
+function resolveReadyMedia(el: RenderableMedia | null | undefined): RenderableMedia | null {
+  if (!el) return null;
+  if (isVideoEl(el)) {
+    const srcKey = el.currentSrc || el.src || '';
+    const vw = el.videoWidth || 0;
+    const vh = el.videoHeight || 0;
+    if (el.readyState >= 2 && !el.seeking && vw > 0 && vh > 0) {
+      const maxDim = 1920;
+      const sc = vw > maxDim || vh > maxDim ? Math.min(maxDim / vw, maxDim / vh) : 1;
+      const cw = Math.max(2, Math.round(vw * sc));
+      const ch = Math.max(2, Math.round(vh * sc));
+      let entry = lastValidVideoFrameMap.get(el);
+      if (!entry || entry.width !== cw || entry.height !== ch) {
+        const c = createScratchCanvas(cw, ch, false);
+        const cCtx = get2DContext(c, false);
+        if (cCtx) {
+          entry = {
+            canvas: c,
+            ctx: cCtx,
+            width: cw,
+            height: ch,
+            lastSrc: '',
+            lastDrawnTime: -1,
+          };
+          lastValidVideoFrameMap.set(el, entry);
+        }
+      }
+      if (
+        entry &&
+        (entry.lastSrc !== srcKey || Math.abs(el.currentTime - entry.lastDrawnTime) > 0.0005)
+      ) {
+        try {
+          entry.ctx.drawImage(el, 0, 0, cw, ch);
+          entry.lastSrc = srcKey;
+          entry.lastDrawnTime = el.currentTime;
+        } catch {
+          // ignore transient frame read errors
+        }
+      }
+      return el;
+    }
+
+    const cached = lastValidVideoFrameMap.get(el);
+    if (cached && cached.lastSrc === srcKey && cached.width > 0 && cached.height > 0) {
+      ephemeralVideoFrameSet.add(cached.canvas);
+      return cached.canvas;
+    }
+
+    if (el.readyState >= 2 && vw > 0 && vh > 0) {
+      return el;
+    }
+    return null;
+  }
+  return isRenderableReady(el) ? el : null;
+}
+
 function getRenderableSize(el: RenderableMedia): { width: number; height: number } {
   if (isVideoEl(el)) {
     return { width: el.videoWidth || 1080, height: el.videoHeight || 720 };
@@ -468,7 +535,7 @@ function drawBlurredBackdrop(
   bgDarkness: number,
   bgScale: number
 ) {
-  if (!isVideoEl(media)) {
+  if (!isDynamicMediaEl(media)) {
     const bgCanvas = getBlurredImageBackgroundCanvas(
       media,
       width,
@@ -635,9 +702,10 @@ function drawSequenceImageLayer(
   transitionAlpha: number,
   interactiveEdit: boolean
 ): { x: number; y: number; width: number; height: number } | null {
-  if (!slot || !slot.visible || !slot.url || !isRenderableReady(el)) return null;
+  const resolvedEl = resolveReadyMedia(el);
+  if (!slot || !slot.visible || !slot.url || !resolvedEl) return null;
 
-  const { width: natW, height: natH } = getRenderableSize(el);
+  const { width: natW, height: natH } = getRenderableSize(resolvedEl);
 
   const transform = evaluateImageTransformAtTime(slot, currentTimeSec, interactiveEdit);
   const rect = computeFullCanvasImageRect(
@@ -673,25 +741,25 @@ function drawSequenceImageLayer(
   }
 
   // Draw expanded image across full canvas without expensive per-frame clip() on static images
-  if (radius > 0 && !isDynamicMediaEl(el) && !interactiveEdit) {
-    const preRounded = getPreRoundedOverlayCanvas(el, natW, natH, rect.width, radius);
+  if (radius > 0 && !isDynamicMediaEl(resolvedEl) && !interactiveEdit) {
+    const preRounded = getPreRoundedOverlayCanvas(resolvedEl, natW, natH, rect.width, radius);
     if (preRounded) {
       ctx.drawImage(preRounded, rect.x, rect.y, rect.width, rect.height);
     } else {
       ctx.save();
       roundRect(ctx, rect.x, rect.y, rect.width, rect.height, radius);
       ctx.clip();
-      ctx.drawImage(el, rect.x, rect.y, rect.width, rect.height);
+      ctx.drawImage(resolvedEl, rect.x, rect.y, rect.width, rect.height);
       ctx.restore();
     }
   } else if (radius > 0) {
     ctx.save();
     roundRect(ctx, rect.x, rect.y, rect.width, rect.height, radius);
     ctx.clip();
-    ctx.drawImage(el, rect.x, rect.y, rect.width, rect.height);
+    ctx.drawImage(resolvedEl, rect.x, rect.y, rect.width, rect.height);
     ctx.restore();
   } else {
-    ctx.drawImage(el, rect.x, rect.y, rect.width, rect.height);
+    ctx.drawImage(resolvedEl, rect.x, rect.y, rect.width, rect.height);
   }
 
   if (slot.borderEnabled) {
@@ -1083,10 +1151,11 @@ function renderTemplate2Frame(
   }
 
   let computedBgMediaRect: RectBox = { ...lowerBounds };
-  const mediaReady = isRenderableReady(media);
+  const resolvedBgMedia = resolveReadyMedia(media);
+  const mediaReady = isRenderableReady(resolvedBgMedia);
   const hasSeqImages = (project.imageSequence || []).some((s) => s.visible && !!s.url);
-  if (mediaReady && media) {
-    const { width: natW, height: natH } = getRenderableSize(media);
+  if (mediaReady && resolvedBgMedia) {
+    const { width: natW, height: natH } = getRenderableSize(resolvedBgMedia);
     computedBgMediaRect = computeTemplate2BgRect(
       width,
       height,
@@ -1104,9 +1173,10 @@ function renderTemplate2Frame(
 
   const isT2BgStatic =
     !isDynamicMediaEl(media) &&
+    !isDynamicMediaEl(resolvedBgMedia) &&
     (!t2.lowerMedia.bgMotionType || t2.lowerMedia.bgMotionType === 'static') &&
     !(t2.lowerMedia.bgTrack?.keyframes?.length);
-  const t2BgMediaId = mediaReady && media ? getImageCacheId(media) : 0;
+  const t2BgMediaId = mediaReady && resolvedBgMedia ? getImageCacheId(resolvedBgMedia) : 0;
   const t2FullBgKey = isT2BgStatic
     ? `t2bg_${width}x${height}_${t2BgMediaId}_${hasSeqImages ? 1 : 0}_${Math.round(
         computedBgMediaRect.x
@@ -1135,10 +1205,10 @@ function renderTemplate2Frame(
     bgTargetCtx.fillStyle = '#0b0c10';
     bgTargetCtx.fillRect(0, 0, width, height);
 
-    if (mediaReady && media) {
+    if (mediaReady && resolvedBgMedia) {
       bgTargetCtx.save();
       bgTargetCtx.drawImage(
-        media,
+        resolvedBgMedia,
         computedBgMediaRect.x,
         computedBgMediaRect.y,
         computedBgMediaRect.width,
@@ -1179,8 +1249,8 @@ function renderTemplate2Frame(
 
   for (const entry of activeSequenceSlots) {
     if (entry.slot.zOrder === 'above-panel') continue;
-    const el = overlayElements[entry.slot.id];
-    if (!entry.slot.visible || !entry.slot.url || !isRenderableReady(el)) continue;
+    const el = resolveReadyMedia(overlayElements[entry.slot.id]);
+    if (!entry.slot.visible || !entry.slot.url || !el) continue;
 
     const { width: natW, height: natH } = getRenderableSize(el);
 
@@ -1306,8 +1376,8 @@ function renderTemplate2Frame(
 
     for (const entry of activeSequenceSlots) {
       if (entry.slot.zOrder !== 'above-panel') continue;
-      const el = overlayElements[entry.slot.id];
-      if (!entry.slot.visible || !entry.slot.url || !isRenderableReady(el)) continue;
+      const el = resolveReadyMedia(overlayElements[entry.slot.id]);
+      if (!entry.slot.visible || !entry.slot.url || !el) continue;
 
       const { width: natW, height: natH } = getRenderableSize(el);
       const transform = evaluateImageTransformAtTime(entry.slot, currentTimeSec, interactiveEdit);
@@ -1767,8 +1837,8 @@ function renderTemplate2Frame(
   // Optional sequence slots marked 'above-panel'
   for (const entry of activeSequenceSlots) {
     if (entry.slot.zOrder !== 'above-panel') continue;
-    const el = overlayElements[entry.slot.id];
-    if (!entry.slot.visible || !entry.slot.url || !isRenderableReady(el)) continue;
+    const el = resolveReadyMedia(overlayElements[entry.slot.id]);
+    if (!entry.slot.visible || !entry.slot.url || !el) continue;
 
     const { width: natW, height: natH } = getRenderableSize(el);
     const transform = evaluateImageTransformAtTime(entry.slot, currentTimeSec, interactiveEdit);
@@ -1872,9 +1942,10 @@ export function renderCanvasFrame(
     };
   }
 
-  const mediaReady = isRenderableReady(media);
-  const mediaSize = mediaReady
-    ? getRenderableSize(media)
+  const resolvedBgMedia = resolveReadyMedia(media);
+  const mediaReady = isRenderableReady(resolvedBgMedia);
+  const mediaSize = mediaReady && resolvedBgMedia
+    ? getRenderableSize(resolvedBgMedia)
     : { width: 1080, height: 1920 };
   const naturalWidth = mediaSize.width;
   const naturalHeight = mediaSize.height;
@@ -1908,9 +1979,10 @@ export function renderCanvasFrame(
   // 2. DRAW USER-SUPPLIED WEATHER BACKGROUND MEDIA (Cached across frames when static)
   const isT1BgStatic =
     !isDynamicMediaEl(media) &&
+    !isDynamicMediaEl(resolvedBgMedia) &&
     (!project.adjust.motionType || project.adjust.motionType === 'static') &&
     !(project.adjust.bgTrack?.keyframes?.length);
-  const t1BgMediaId = mediaReady && media ? getImageCacheId(media) : 0;
+  const t1BgMediaId = mediaReady && resolvedBgMedia ? getImageCacheId(resolvedBgMedia) : 0;
   const t1FullBgKey = isT1BgStatic
     ? `t1bg_${width}x${height}_${t1BgMediaId}_${naturalWidth}x${naturalHeight}_${
         project.adjust.backgroundFitMode
@@ -1941,11 +2013,11 @@ export function renderCanvasFrame(
     bgTargetCtx.fillStyle = '#111216';
     bgTargetCtx.fillRect(0, 0, width, height);
 
-    if (mediaReady && media) {
+    if (mediaReady && resolvedBgMedia) {
       if (project.adjust.backgroundFitMode === 'framed') {
         drawBlurredBackdrop(
           bgTargetCtx,
-          media,
+          resolvedBgMedia,
           width,
           height,
           naturalWidth,
@@ -1967,7 +2039,7 @@ export function renderCanvasFrame(
         }
         roundRect(bgTargetCtx, mX, mY, mW, mH, imgRadius);
         bgTargetCtx.clip();
-        bgTargetCtx.drawImage(media, mX, mY, mW, mH);
+        bgTargetCtx.drawImage(resolvedBgMedia, mX, mY, mW, mH);
         bgTargetCtx.restore();
       } else {
         const mW = baseBounds.mediaBounds.width * motionScale;
@@ -1979,7 +2051,7 @@ export function renderCanvasFrame(
         if (exposesEdges && project.adjust.fitMode !== 'fit') {
           drawBlurredBackdrop(
             bgTargetCtx,
-            media,
+            resolvedBgMedia,
             width,
             height,
             naturalWidth,
@@ -1990,9 +2062,9 @@ export function renderCanvasFrame(
           );
         }
 
-        if (!isVideoEl(media) && project.adjust.bgBlur > 0 && !exposesEdges) {
+        if (!isDynamicMediaEl(resolvedBgMedia) && project.adjust.bgBlur > 0 && !exposesEdges) {
           const blurredFrame = getBlurredImageBackgroundCanvas(
-            media,
+            resolvedBgMedia,
             width,
             height,
             naturalWidth,
@@ -2009,7 +2081,7 @@ export function renderCanvasFrame(
           if (project.adjust.bgBlur > 0) {
             bgTargetCtx.filter = `blur(${project.adjust.bgBlur * scaleRatio}px)`;
           }
-          bgTargetCtx.drawImage(media, mX, mY, mW, mH);
+          bgTargetCtx.drawImage(resolvedBgMedia, mX, mY, mW, mH);
           bgTargetCtx.filter = 'none';
 
           if (project.adjust.bgDarkness > 0) {

@@ -214,29 +214,47 @@ export class VideoRendererEngine {
     ): Promise<number> => {
       if (!Number.isFinite(v.duration) || v.duration <= 0) return 0;
       if (!v.paused) v.pause();
-      const target = Math.max(0, Math.min(v.duration - 0.02, timeSec % v.duration));
+      const safeWrapDur = Math.max(0.1, v.duration - 0.08);
+      const wrapped = v.duration > 0.12 ? timeSec % safeWrapDur : 0;
+      const target = Math.max(0, Math.min(safeWrapDur, wrapped));
       // Limit video seek flushes to ~15Hz to cut expensive HTMLVideoElement keyframe seeks dramatically
       const tolerance = fpsHint >= 16 ? 0.064 : Math.max(0.014, 0.48 / Math.max(10, fpsHint));
-      if (Math.abs(v.currentTime - target) < tolerance && v.readyState >= 2) {
+      if (Math.abs(v.currentTime - target) < tolerance && v.readyState >= 2 && !v.seeking) {
         return Math.round(v.currentTime * 15);
       }
       await new Promise<void>((resolve) => {
-        const timer = window.setTimeout(() => {
-          v.removeEventListener('seeked', onSeeked);
-          resolve();
-        }, 300);
-        const onSeeked = () => {
+        let settled = false;
+        const cleanup = () => {
           window.clearTimeout(timer);
           v.removeEventListener('seeked', onSeeked);
+          v.removeEventListener('canplay', onReady);
+          v.removeEventListener('loadeddata', onReady);
+        };
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
           resolve();
+        };
+        const timer = window.setTimeout(finish, 450);
+        const onReady = () => {
+          if (v.readyState >= 2 && !v.seeking) {
+            finish();
+          }
+        };
+        const onSeeked = () => {
+          if (v.readyState >= 2) {
+            finish();
+          } else {
+            v.addEventListener('canplay', onReady);
+            v.addEventListener('loadeddata', onReady);
+          }
         };
         v.addEventListener('seeked', onSeeked);
         try {
           v.currentTime = target;
         } catch {
-          window.clearTimeout(timer);
-          v.removeEventListener('seeked', onSeeked);
-          resolve();
+          finish();
         }
       });
       return Math.round(target * 15);
@@ -1075,7 +1093,8 @@ export class VideoRendererEngine {
         ): Promise<{ media: RenderableMedia; bucket: number }> => {
           const vDur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
           if (vDur <= 0) return { media: v, bucket: 0 };
-          const loopedTime = timeSec % vDur;
+          const safeWrapDur = Math.max(0.1, vDur - 0.08);
+          const loopedTime = vDur > 0.12 ? timeSec % safeWrapDur : 0;
           const bucket = Math.round(loopedTime * 15);
           const cacheKey = `${keyPrefix}_${bucket}`;
           const cachedBmp = videoLoopBitmaps.get(cacheKey);
@@ -1084,7 +1103,13 @@ export class VideoRendererEngine {
           }
           await seekVideoFrame(v, timeSec, fps);
           // Cache decoded video loop frames when video repeats across a longer timeline
-          if (duration > vDur * 1.15 && videoLoopBitmaps.size < 140 && typeof createImageBitmap === 'function') {
+          if (
+            duration > safeWrapDur &&
+            videoLoopBitmaps.size < 160 &&
+            v.readyState >= 2 &&
+            v.videoWidth > 0 &&
+            typeof createImageBitmap === 'function'
+          ) {
             try {
               const vw = v.videoWidth || 720;
               const vh = v.videoHeight || 1280;
@@ -1098,8 +1123,17 @@ export class VideoRendererEngine {
                 : await createImageBitmap(v);
               ephemeralVideoFrameSet.add(bmp);
               videoLoopBitmaps.set(cacheKey, bmp);
+              return { media: bmp, bucket };
             } catch {
               // ignore bitmap capture fallback
+            }
+          }
+          if (v.readyState < 2) {
+            for (const offset of [0, -1, 1, -2, 2]) {
+              const near = videoLoopBitmaps.get(`${keyPrefix}_${Math.max(0, bucket + offset)}`);
+              if (near) {
+                return { media: near, bucket };
+              }
             }
           }
           return { media: v, bucket };
@@ -1764,8 +1798,31 @@ export class VideoRendererEngine {
             return;
           }
 
-          if (resolvedBgMedia instanceof HTMLVideoElement && resolvedBgMedia.paused) {
-            resolvedBgMedia.play().catch(() => {});
+          const guardLoopVideo = (v: HTMLVideoElement) => {
+            if (
+              Number.isFinite(v.duration) &&
+              v.duration > 0.25 &&
+              !v.seeking &&
+              v.currentTime >= v.duration - 0.08
+            ) {
+              try {
+                v.currentTime = 0;
+              } catch {
+                // ignore wrap seek error
+              }
+            }
+            if (v.paused) {
+              v.play().catch(() => {});
+            }
+          };
+
+          if (resolvedBgMedia instanceof HTMLVideoElement) {
+            guardLoopVideo(resolvedBgMedia);
+          }
+          for (const overlayEl of Object.values(resolvedOverlays)) {
+            if (overlayEl instanceof HTMLVideoElement) {
+              guardLoopVideo(overlayEl);
+            }
           }
 
           const normalizedTime = Math.min(1.0, elapsedMs / targetDurationMs);
